@@ -1332,6 +1332,18 @@ public class HorseClientBuilder
     }
 
     /// <summary>
+    /// If true, queue consumers with [Retry] get a new consumer instance for each retry attempt.
+    /// Scoped consumers also get a new service scope per attempt, transient consumers get a new instance,
+    /// singleton consumers and consumers registered without a handler factory keep the same instance.
+    /// Default value is false.
+    /// </summary>
+    public HorseClientBuilder UseNewConsumerInstanceOnRetry(bool value = true)
+    {
+        _client.Queue.CreateNewConsumerInstanceOnRetry = value;
+        return this;
+    }
+
+    /// <summary>
     /// When application exit triggered, unsubscribes from queues and waits for active consume operations.
     /// Exit process is blocked minimum minWait and maximum maxWait.
     /// IF YOU ARE USING Microsoft.Extensions.Hosting, Hosting library can override and cancel that method's operations.

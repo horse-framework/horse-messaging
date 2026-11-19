@@ -79,24 +79,15 @@ internal class QueueConsumerExecutor<TModel> : ExecutorBase
         CancellationToken cancellationToken)
     {
         TModel t = (TModel)model;
-        ProvidedHandler providedHandler = null;
         int tryCount = Retry == null || Retry.Count == 0 ? 100 : Retry.Count;
 
         try
         {
-            if (_consumer != null)
-            {
-                await Consume(_consumer, message, t, client, null, cancellationToken);
-            }
-            else if (_consumerFactoryCreator != null)
-            {
-                IHandlerFactory handlerFactory = _consumerFactoryCreator();
-                providedHandler = handlerFactory.CreateHandler(_consumerType);
-                IQueueConsumer<TModel> consumer = (IQueueConsumer<TModel>)providedHandler.Service;
-                await Consume(consumer, message, t, client, handlerFactory, cancellationToken);
-            }
-            else
-                throw new NullReferenceException("There is no consumer defined");
+            IHandlerFactory handlerFactory = null;
+            if (_consumerFactoryCreator != null)
+                handlerFactory = _consumerFactoryCreator();
+
+            await Consume(message, t, client, handlerFactory, cancellationToken);
 
             if (SendPositiveResponse)
                 await client.SendAck(message, cancellationToken);
@@ -104,10 +95,6 @@ internal class QueueConsumerExecutor<TModel> : ExecutorBase
         catch (Exception e)
         {
             await ExecuteException(client, e, message, tryCount, cancellationToken);
-        }
-        finally
-        {
-            providedHandler?.Dispose();
         }
     }
 
@@ -144,45 +131,75 @@ internal class QueueConsumerExecutor<TModel> : ExecutorBase
         await SendExceptions(message, client, e);
     }
 
-    private async Task Consume(IQueueConsumer<TModel> consumer, HorseMessage message, TModel model,
-        HorseClient client, IHandlerFactory handlerFactory, CancellationToken cancellationToken)
+    private async Task Consume(HorseMessage message, TModel model, HorseClient client, IHandlerFactory handlerFactory, CancellationToken cancellationToken)
     {
-        var context = new ConsumeContext<TModel>(message, model, client, cancellationToken);
-        if (Retry == null)
+        ProvidedHandler providedHandler = null;
+        IQueueConsumer<TModel> consumer = null;
+        try
         {
-            await _interceptorRunner.RunBeforeInterceptors(message, client, handlerFactory, cancellationToken);
-            await consumer.Consume(context);
-            await _interceptorRunner.RunAfterInterceptors(message, client, handlerFactory, cancellationToken);
-            return;
-        }
-
-        int count = Retry.Count == 0 ? 100 : Retry.Count;
-        for (int i = 0; i < count; i++)
-        {
-            try
+            if (_consumer == null)
             {
-                context.TryCount = i;
+                providedHandler = handlerFactory.CreateHandler(_consumerType);
+                consumer = (IQueueConsumer<TModel>)providedHandler.Service;
+            }
+            else
+                consumer = _consumer;
 
+            if (consumer == null)
+                throw new NullReferenceException("Consumer not provided for " + typeof(TModel).FullName);
+
+            var context = new ConsumeContext<TModel>(message, model, client, cancellationToken);
+            if (Retry == null)
+            {
                 await _interceptorRunner.RunBeforeInterceptors(message, client, handlerFactory, cancellationToken);
                 await consumer.Consume(context);
                 await _interceptorRunner.RunAfterInterceptors(message, client, handlerFactory, cancellationToken);
                 return;
             }
-            catch (Exception e)
+
+            int count = Retry.Count == 0 ? 100 : Retry.Count;
+            for (int i = 0; i < count; i++)
             {
-                Type type = e.GetType();
-                if (Retry.IgnoreExceptions is { Length: > 0 })
+                try
                 {
-                    if (Retry.IgnoreExceptions.Any(x => x.IsAssignableFrom(type)))
-                        throw;
+                    context.TryCount = i;
+
+                    await _interceptorRunner.RunBeforeInterceptors(message, client, handlerFactory, cancellationToken);
+                    await consumer.Consume(context);
+                    await _interceptorRunner.RunAfterInterceptors(message, client, handlerFactory, cancellationToken);
+                    return;
                 }
+                catch (Exception e)
+                {
+                    Type type = e.GetType();
+                    if (Retry.IgnoreExceptions is { Length: > 0 })
+                    {
+                        if (Retry.IgnoreExceptions.Any(x => x.IsAssignableFrom(type)))
+                            throw;
+                    }
 
-                if (Retry.DelayBetweenRetries > 0)
-                    await Task.Delay(Retry.DelayBetweenRetries, cancellationToken);
+                    if (Retry.DelayBetweenRetries > 0)
+                        await Task.Delay(Retry.DelayBetweenRetries, cancellationToken);
 
-                if (i == count - 1)
-                    throw;
+                    if (i == count - 1)
+                        throw;
+
+                    //get new consumer instance for next try
+                    if (client.Queue.CreateNewConsumerInstanceOnRetry)
+                    {
+                        if (_consumer == null)
+                        {
+                            providedHandler?.Dispose();
+                            providedHandler = handlerFactory.CreateHandler(_consumerType);
+                            consumer = (IQueueConsumer<TModel>)providedHandler.Service;
+                        }
+                    }
+                }
             }
+        }
+        finally
+        {
+            providedHandler?.Dispose();
         }
     }
 }

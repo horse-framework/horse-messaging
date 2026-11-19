@@ -42,6 +42,12 @@ public class QueueOperator : IDisposable
     /// Returns count of consume operations
     /// </summary>
     public int ActiveConsumeOperations => _activeConsumeOperations;
+    
+    /// <summary>
+    /// If true, each retry creates new consumer instance.
+    /// Default value is false.
+    /// </summary>
+    public bool CreateNewConsumerInstanceOnRetry { get; set; }
 
     /// <summary>
     /// Queue name handler
