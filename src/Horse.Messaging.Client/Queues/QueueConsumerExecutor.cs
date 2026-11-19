@@ -102,7 +102,8 @@ internal class QueueConsumerExecutor<TModel> : ExecutorBase
     {
         if (client.Queue.LogErrors)
         {
-            var logger = client.Provider.GetService<ILogger<ExecutorBase>>();
+            // Provider is null for clients built without DI (QueueConsumerRegistrar without a handler factory)
+            var logger = client.Provider?.GetService<ILogger<ExecutorBase>>();
             logger?.LogError(e, "Queue:{queue}, MessageId:{messageId}", message.Target, message.MessageId);
         }
 

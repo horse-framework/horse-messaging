@@ -139,6 +139,20 @@ public class NoFactoryRetryConsumer : IQueueConsumer<RetryInstanceModel>
     }
 }
 
+/// <summary>
+/// Failing consumer registered without a handler factory. The error path must run
+/// (message moved to the error queue) even though the client has no service provider.
+/// </summary>
+[AutoNack(NegativeReason.Error)]
+[MoveOnError("retry-instance-error-q")]
+public class NoFactoryMoveOnErrorConsumer : IQueueConsumer<RetryInstanceModel>
+{
+    public Task Consume(ConsumeContext<RetryInstanceModel> context)
+    {
+        throw new InvalidOperationException("No factory error path test");
+    }
+}
+
 #endregion
 
 /// <summary>
@@ -420,6 +434,43 @@ public class RetryConsumerInstanceTest
             Assert.True(NoFactoryRetryConsumer.AttemptsByMessage.TryGetValue(data, out ConcurrentQueue<int> attempts));
             Assert.Equal(3, attempts.Count);
             Assert.Single(attempts.Distinct());
+
+            worker.Disconnect();
+        }
+        finally
+        {
+            await ctx.Server.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData("memory")]
+    [InlineData("persistent")]
+    public async Task NoFactory_ConsumerThrows_ErrorPathRunsWithErrorLoggingEnabled(string mode)
+    {
+        await using var ctx = await CreateContext(mode);
+        try
+        {
+            HorseClient worker = await BuildNoFactoryWorker<NoFactoryMoveOnErrorConsumer>(ctx.Port, false);
+            Assert.True(worker.Queue.LogErrors);
+
+            ConcurrentBag<Exception> clientErrors = new();
+            worker.Error += (_, e, _) => clientErrors.Add(e);
+            await Task.Delay(300);
+
+            await Push(ctx.Port, "no-factory-error-path");
+
+            await WaitUntil(() =>
+            {
+                HorseQueue q = ctx.Rider.Queue.Find("retry-instance-error-q");
+                return q != null && q.Manager.MessageStore.Count() >= 1;
+            }, 5_000);
+            await Task.Delay(200);
+
+            HorseQueue errorQueue = ctx.Rider.Queue.Find("retry-instance-error-q");
+            Assert.NotNull(errorQueue);
+            Assert.Equal(1, errorQueue.Manager.MessageStore.Count());
+            Assert.Empty(clientErrors);
 
             worker.Disconnect();
         }
